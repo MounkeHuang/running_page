@@ -11,6 +11,189 @@
   python run_page/get_garmin_secret.py ${email} ${password} --is-cn
 ```
 
+# 运动数据导出工具
+
+## 📋 功能概述
+
+本工具支持从咕咚 (Codoon) 等运动应用单独下载**跑步**或**骑行**数据，并转换为通用格式 (GPX/TCX/JSON)。
+
+## 🚀 快速开始
+
+### 1. 环境要求
+
+```bash
+# Python 3.6+
+python --version
+
+# 安装依赖
+pip install requests
+```
+
+### 2. 运行工具
+
+```bash
+python codoon_exporter.py
+```
+
+### 3. 使用流程
+
+1. **登录账号**: 输入咕咚账号（手机号/邮箱）和密码
+2. **选择运动类型**: 
+   - `1` - 仅导出跑步数据
+   - `2` - 仅导出骑行数据
+   - `3` - 导出全部
+3. **选择输出格式**:
+   - `1` - GPX (推荐，兼容 Garmin、Strava 等)
+   - `2` - TCX (Garmin 设备专用)
+   - `3` - JSON (原始数据备份)
+
+## 📁 输出文件结构
+
+```
+codoon_exports/
+├── running/
+│   ├── 2024-01-15_xxxxxx.gpx
+│   ├── 2024-01-16_xxxxxx.gpx
+│   └── ...
+└── cycling/
+    ├── 2024-01-10_xxxxxx.gpx
+    ├── 2024-01-12_xxxxxx.gpx
+    └── ...
+```
+
+## 🔧 高级用法
+
+### 代码方式调用
+
+```python
+from codoon_exporter import CodoonExporter
+
+# 创建导出器
+exporter = CodoonExporter()
+
+# 登录
+exporter.login("your_phone", "your_password")
+
+# 只导出跑步数据为 GPX 格式
+exporter.export_sports(
+    sport_type="running",
+    output_format="gpx",
+    output_dir="./my_runs"
+)
+
+# 只导出骑行数据为 TCX 格式
+exporter.export_sports(
+    sport_type="cycling",
+    output_format="tcx",
+    output_dir="./my_rides"
+)
+```
+
+### 批量导出脚本
+
+```bash
+# 创建导出脚本 batch_export.py
+cat > batch_export.py << 'EOF'
+#!/usr/bin/env python3
+from codoon_exporter import CodoonExporter
+import sys
+
+def main():
+    if len(sys.argv) != 3:
+        print("用法：python batch_export.py <手机号> <密码>")
+        sys.exit(1)
+    
+    username = sys.argv[1]
+    password = sys.argv[2]
+    
+    exporter = CodoonExporter()
+    
+    if not exporter.login(username, password):
+        print("登录失败")
+        sys.exit(1)
+    
+    # 分别导出跑步和骑行
+    for sport in ['running', 'cycling']:
+        for fmt in ['gpx', 'tcx', 'json']:
+            exporter.export_sports(
+                sport_type=sport,
+                output_format=fmt,
+                output_dir=f"./exports/{sport}/{fmt}"
+            )
+
+if __name__ == "__main__":
+    main()
+EOF
+
+# 运行批量导出
+python batch_export.py 13800138000 your_password
+```
+
+## 📊 支持的格式对比
+
+| 格式 | 优点 | 适用场景 |
+|------|------|----------|
+| **GPX** | 通用性强，支持轨迹、海拔、心率 | 导入 Strava、Garmin Connect、悦跑圈等 |
+| **TCX** | 包含详细训练数据 | Garmin 设备、TrainingPeaks |
+| **JSON** | 保留所有原始数据 | 数据备份、二次开发 |
+
+## ⚠️ 注意事项
+
+1. **API 限制**: 避免频繁请求，建议每次导出不超过 100 条记录
+2. **账号安全**: 不要将账号密码泄露给他人
+3. **数据隐私**: 导出的数据包含个人轨迹信息，请妥善保管
+4. **加密方式**: 咕咚的密码加密方式可能需要根据实际 APP 逆向分析调整
+
+## 🔍 故障排查
+
+### 问题 1: 登录失败
+```
+✗ 登录失败：invalid credentials
+```
+**解决**: 
+- 检查账号密码是否正确
+- 确认账号未被封禁
+- 尝试在 APP 端重新登录
+
+### 问题 2: 获取数据为空
+```
+✗ 未找到运动记录
+```
+**解决**:
+- 确认账号有对应类型的运动记录
+- 检查 sport_type 参数 (running/cycling)
+- 查看 API 响应是否有错误信息
+
+### 问题 3: 导出文件缺少轨迹点
+```
+GPX 文件中没有 track points
+```
+**解决**:
+- 部分早期记录可能没有详细轨迹数据
+- 使用 JSON 格式查看原始数据结构
+- 联系咕咚客服确认数据完整性
+
+## 🛠️ 扩展其他应用
+
+要支持 Keep、Strava 等其他应用，参考 `architecture.md` 中的架构设计，实现对应的 API 适配器：
+
+```python
+class KeepExporter:
+    def login(self, ...): pass
+    def get_sports_list(self, ...): pass
+    def get_sport_detail(self, ...): pass
+    
+class StravaExporter:
+    def __init__(self, client_id, client_secret):
+        # OAuth2.0 认证
+        pass
+    # ... 其他方法
+```
+
+## 📝 许可证
+
+本工具仅供个人学习使用，请勿用于商业用途。
+
 <p align="center">
   <img width="150" src="https://raw.githubusercontent.com/shaonianche/gallery/master/running_page/running_page_logo.png" />
 </p>
