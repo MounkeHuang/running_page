@@ -70,7 +70,8 @@ TCX_TYPE_DICT = {
 }
 
 # only for running sports, if you want others, please change the True to False
-IS_ONLY_RUN = True
+# Set to False if you want to export all sports types (running, cycling, hiking)
+IS_ONLY_RUN = False
 
 # If your points need trans from gcj02 to wgs84 coordinate which use by Mappbox
 TRANS_GCJ02_TO_WGS84 = False
@@ -423,7 +424,7 @@ class Codoon:
             f"your refresh_token and user_id are {str(self.refresh_token)} {str(self.user_id)}"
         )
 
-    def get_runs_records(self, page=1):
+    def get_runs_records(self, page=1, start_date=None, end_date=None, sports_type=None):
         payload = {"limit": 500, "page": page, "user_id": self.user_id}
         r = self.session.post(
             f"{base_url}/api/get_old_route_log",
@@ -435,11 +436,30 @@ class Codoon:
             raise Exception("get runs records error")
 
         runs = r.json()["data"]["log_list"]
-        if IS_ONLY_RUN:
+        
+        # Filter by date range if specified
+        if start_date or end_date:
+            filtered_runs = []
+            for run in runs:
+                run_start_time = run.get("start_time", "")
+                if run_start_time:
+                    run_date = datetime.strptime(run_start_time.split("T")[0], "%Y-%m-%d")
+                    if start_date and run_date < start_date:
+                        continue
+                    if end_date and run_date > end_date:
+                        continue
+                    filtered_runs.append(run)
+            runs = filtered_runs
+        
+        # Filter by sports type if specified
+        if sports_type is not None:
+            runs = [run for run in runs if run["sports_type"] == sports_type]
+        elif IS_ONLY_RUN:
             runs = [run for run in runs if run["sports_type"] == 1]
+            
         print(f"{len(runs)} runs to parse")
         if r.json()["data"]["has_more"]:
-            return runs + self.get_runs_records(page + 1)
+            return runs + self.get_runs_records(page + 1, start_date, end_date, sports_type)
         return runs
 
     @staticmethod
@@ -574,8 +594,8 @@ class Codoon:
         }
         return namedtuple("x", d.keys())(*d.values())
 
-    def get_old_tracks(self, old_ids, with_gpx=False, with_tcx=False):
-        run_records = self.get_runs_records()
+    def get_old_tracks(self, old_ids, with_gpx=False, with_tcx=False, start_date=None, end_date=None, sports_type=None):
+        run_records = self.get_runs_records(start_date=start_date, end_date=end_date, sports_type=sports_type)
 
         old_gpx_ids = os.listdir(GPX_FOLDER)
         old_gpx_ids = [i.split(".")[0] for i in old_gpx_ids if not i.startswith(".")]
@@ -590,6 +610,143 @@ class Codoon:
             if track:
                 tracks.append(track)
         return tracks
+
+
+def export_codoon_data(
+    mobile=None,
+    password=None,
+    refresh_token=None,
+    user_id=None,
+    start_date=None,
+    end_date=None,
+    sports_type=None,
+    output_format="json",
+    output_dir="./codoon_exports",
+):
+    """
+    Export Codoon sports data to JSON/GPX/TCX files.
+    
+    Args:
+        mobile: Phone number or email
+        password: Password
+        refresh_token: Refresh token (alternative to mobile/password)
+        user_id: User ID (required with refresh_token)
+        start_date: Start date string "YYYY-MM-DD" (optional)
+        end_date: End date string "YYYY-MM-DD" (optional)
+        sports_type: Sports type filter - None for all, 1 for running, 2 for cycling
+        output_format: Output format - "json", "gpx", "tcx", or "all"
+        output_dir: Output directory path
+    """
+    import json
+    
+    # Initialize Codoon instance
+    if refresh_token and user_id:
+        codoon = Codoon.from_auth_token(refresh_token=refresh_token, user_id=user_id)
+    elif mobile and password:
+        codoon = Codoon(mobile=mobile, password=password)
+        codoon.login_by_phone()
+    else:
+        raise ValueError("Either mobile/password or refresh_token/user_id must be provided")
+    
+    # Parse dates if provided
+    start_dt = None
+    end_dt = None
+    if start_date:
+        start_dt = datetime.strptime(start_date, "%Y-%m-%d")
+    if end_date:
+        end_dt = datetime.strptime(end_date, "%Y-%m-%d")
+    
+    # Get sports type name for folder naming
+    sports_type_name = "all"
+    if sports_type == 1:
+        sports_type_name = "running"
+    elif sports_type == 2:
+        sports_type_name = "cycling"
+    
+    # Create output directory
+    base_output_dir = os.path.join(output_dir, sports_type_name)
+    os.makedirs(base_output_dir, exist_ok=True)
+    
+    print(f"Fetching {sports_type_name} data from {start_date or 'beginning'} to {end_date or 'now'}...")
+    
+    # Get all run records (without filtering by old_ids to export everything)
+    run_records = codoon.get_runs_records(start_date=start_dt, end_date=end_dt, sports_type=sports_type)
+    
+    if not run_records:
+        print("No sports records found.")
+        return []
+    
+    print(f"Found {len(run_records)} records.")
+    
+    exported_data = []
+    
+    # Process each record
+    for i, record in enumerate(run_records, 1):
+        log_id = record["log_id"]
+        route_id = record["route_id"]
+        
+        print(f"[{i}/{len(run_records)}] Processing record {log_id}...")
+        
+        try:
+            # Get detailed data
+            run_data_response = codoon.get_single_run_record(route_id)
+            run_data = run_data_response["data"]
+            run_data["id"] = log_id
+            
+            # Add equipment info if available
+            if "equipment" in run_data:
+                run_data["equipment_info"] = run_data["equipment"]
+            
+            # Export based on format
+            if output_format in ["json", "all"]:
+                json_file = os.path.join(base_output_dir, f"{log_id}.json")
+                with open(json_file, "w", encoding="utf-8") as f:
+                    json.dump(run_data, f, ensure_ascii=False, indent=2)
+            
+            if output_format in ["gpx", "all"]:
+                if run_data.get("points"):
+                    gpx_data = codoon.parse_points_to_gpx(run_data["points"])
+                    gpx_file = os.path.join(base_output_dir, f"{log_id}.gpx")
+                    with open(gpx_file, "w", encoding="utf-8") as f:
+                        f.write(gpx_data)
+            
+            if output_format in ["tcx", "all"]:
+                # Temporarily set TCX_FOLDER
+                global TCX_FOLDER
+                original_tcx_folder = TCX_FOLDER
+                TCX_FOLDER = base_output_dir
+                tcx_job(run_data)
+                TCX_FOLDER = original_tcx_folder
+            
+            exported_data.append({
+                "id": log_id,
+                "start_time": run_data.get("start_time"),
+                "distance": run_data.get("total_length"),
+                "duration": run_data.get("total_time"),
+                "sports_type": TYPE_DICT.get(run_data.get("sports_type"), "Unknown"),
+            })
+            
+        except Exception as e:
+            print(f"Error processing record {log_id}: {str(e)}")
+            continue
+    
+    # Save summary file
+    summary_file = os.path.join(base_output_dir, "summary.json")
+    with open(summary_file, "w", encoding="utf-8") as f:
+        json.dump({
+            "total_records": len(exported_data),
+            "date_range": {
+                "start": start_date,
+                "end": end_date,
+            },
+            "sports_type": sports_type_name,
+            "records": exported_data,
+        }, f, ensure_ascii=False, indent=2)
+    
+    print(f"\nExport completed! Data saved to: {base_output_dir}")
+    print(f"Total records exported: {len(exported_data)}")
+    
+    return exported_data
 
 
 if __name__ == "__main__":
@@ -614,24 +771,83 @@ if __name__ == "__main__":
         action="store_true",
         help="from authorization token for download data",
     )
+    parser.add_argument(
+        "--start-date",
+        dest="start_date",
+        type=str,
+        default=None,
+        help="Start date in YYYY-MM-DD format (optional)",
+    )
+    parser.add_argument(
+        "--end-date",
+        dest="end_date",
+        type=str,
+        default=None,
+        help="End date in YYYY-MM-DD format (optional)",
+    )
+    parser.add_argument(
+        "--sports-type",
+        dest="sports_type",
+        type=int,
+        default=None,
+        choices=[0, 1, 2],
+        help="Sports type: 0=Hike, 1=Run, 2=Ride (default: all or only run if IS_ONLY_RUN=True)",
+    )
+    parser.add_argument(
+        "--export-only",
+        dest="export_only",
+        action="store_true",
+        help="Only export data to files without syncing to database",
+    )
     options = parser.parse_args()
-    if options.from_refresh_token:
-        j = Codoon.from_auth_token(
-            refresh_token=str(options.mobile_or_token),
-            user_id=str(options.password_or_user_id),
+    
+    if options.export_only:
+        # Use the new export function
+        export_codoon_data(
+            mobile=options.mobile_or_token if not options.from_refresh_token else None,
+            password=options.password_or_user_id if not options.from_refresh_token else None,
+            refresh_token=options.mobile_or_token if options.from_refresh_token else None,
+            user_id=options.password_or_user_id if options.from_refresh_token else None,
+            start_date=options.start_date,
+            end_date=options.end_date,
+            sports_type=options.sports_type,
+            output_format="all",
         )
     else:
-        j = Codoon(
-            mobile=str(options.mobile_or_token),
-            password=str(options.password_or_user_id),
+        # Original sync behavior
+        if options.from_refresh_token:
+            j = Codoon.from_auth_token(
+                refresh_token=str(options.mobile_or_token),
+                user_id=str(options.password_or_user_id),
+            )
+        else:
+            j = Codoon(
+                mobile=str(options.mobile_or_token),
+                password=str(options.password_or_user_id),
+            )
+            j.login_by_phone()
+
+        generator = Generator(SQL_FILE)
+        old_tracks_ids = generator.get_old_tracks_ids()
+        
+        # Parse dates
+        start_dt = None
+        end_dt = None
+        if options.start_date:
+            start_dt = datetime.strptime(options.start_date, "%Y-%m-%d")
+        if options.end_date:
+            end_dt = datetime.strptime(options.end_date, "%Y-%m-%d")
+        
+        tracks = j.get_old_tracks(
+            old_tracks_ids, 
+            options.with_gpx, 
+            options.with_tcx,
+            start_date=start_dt,
+            end_date=end_dt,
+            sports_type=options.sports_type,
         )
-        j.login_by_phone()
 
-    generator = Generator(SQL_FILE)
-    old_tracks_ids = generator.get_old_tracks_ids()
-    tracks = j.get_old_tracks(old_tracks_ids, options.with_gpx, options.with_tcx)
-
-    generator.sync_from_app(tracks)
-    activities_list = generator.load()
-    with open(JSON_FILE, "w") as f:
-        json.dump(activities_list, f)
+        generator.sync_from_app(tracks)
+        activities_list = generator.load()
+        with open(JSON_FILE, "w") as f:
+            json.dump(activities_list, f)
